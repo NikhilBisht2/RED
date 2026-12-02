@@ -1,6 +1,6 @@
 # Runs on every push and pull request. The green check (and the badge in the
 # README) is what a reader sees first, so keep it passing.
-name: ci
+name: tests
 
 on:
   push:
