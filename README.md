@@ -1,10 +1,6 @@
 # RED: a Redis-compatible database in Go
 
-<<<<<<< HEAD
 ![test](https://github.com/YOUR-USERNAME/RED/actions/workflows/test.yml/badge.svg)
-=======
-![ci](https://github.com/YOUR-USERNAME/RED/actions/workflows/test.yml/badge.svg)
->>>>>>> 7a20e8feee3a05b94fd385433a80aa4f8618ba9f
 
 An in-memory database that speaks the Redis protocol (RESP2) over TCP. Standard
 library only. Works with `redis-cli`, `redis-benchmark` and client libraries.
