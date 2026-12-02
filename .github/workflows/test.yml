@@ -1,0 +1,35 @@
+# Runs on every push and pull request. The green check (and the badge in the
+# README) is what a reader sees first, so keep it passing.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Tests (race detector on)
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1
+
+      - name: Short fuzz run
+        run: |
+          go test -run='^$' -fuzz=FuzzReadValue -fuzztime=15s ./internal/resp
+          go test -run='^$' -fuzz=FuzzMatch -fuzztime=15s ./internal/store
+
+      - name: Benchmarks (smoke run, just proves they work)
+        run: go test -run='^$' -bench=. -benchtime=200ms ./internal/...
