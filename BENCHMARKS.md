@@ -85,24 +85,48 @@ How to read these:
 
 ## Whole-server benchmark (over TCP)
 
-_Not measured yet._ Start the server, then in another terminal (needs
-`redis-benchmark`, which ships with Redis; on Windows use WSL):
+RED ran on Windows; `redis-benchmark` ran in WSL2 on the same laptop and connected
+across the WSL virtual network (`-h 172.20.80.1`). That network hop adds latency to
+every request, so these numbers are lower than a loopback run would give.
+Persistence during this run: _state whether RED was started with `-aof`, and which
+`-appendfsync`_. Server started with `-addr :6379` (the default is loopback only).
 
 ```
-go run . -addr :6379
-redis-benchmark -p 6379 -c 50 -n 200000 -t set,get,incr,lpush,zadd -q
-redis-benchmark -p 6379 -c 50 -n 200000 -P 16 -t set,get -q      # pipelined
+redis-benchmark -h 172.20.80.1 -p 6379 -c 50 -n 200000 -t set,get,incr,lpush,zadd -q
+redis-benchmark -h 172.20.80.1 -p 6379 -c 50 -n 200000 -P 16 -t set,get -q      # pipelined
 ```
 
-| Command | RED (req/s) | Real Redis, same machine (req/s) |
+50 clients, one request in flight per client:
+
+| Command | RED (req/s) | RED p50 (ms) |
 |---|---|---|
-| SET | | |
-| GET | | |
-| INCR | | |
-| LPUSH | | |
-| ZADD | | |
+| SET | 73,746 | 0.415 |
+| GET | 76,746 | 0.399 |
+| INCR | 75,245 | 0.407 |
+| LPUSH | 74,655 | 0.415 |
+| ZADD | 68,587 | 0.431 |
 
-Run real Redis on the same machine with the same flags so the comparison is fair,
-and state clearly that RED has far fewer features. With persistence on, also record
-`-appendfsync everysec` versus `always`. Note that RED now listens on `127.0.0.1`
-by default, which is what you want for a local benchmark.
+Pipelined, 16 requests per batch (`-P 16`):
+
+| Command | RED (req/s) | RED p50 (ms) |
+|---|---|---|
+| SET | 404,040 | 0.959 |
+| GET | 735,294 | 0.471 |
+
+How to read these:
+- Without pipelining every command is limited by the round trip, not by RED. All five
+  commands land within about 10% of each other (about 0.4 ms p50) even though
+  ZADD does far more work than GET, which shows the client and the WSL network hop
+  set the pace. The micro-benchmarks put the engine itself at roughly 1 microsecond
+  per command.
+- With pipelining the network cost is shared across 16 commands and RED reaches
+  400k to 735k requests/s. GET is almost twice as fast as SET, which matches the
+  micro-benchmarks: reads share the store lock, writes are serialized.
+- INCR, LPUSH and ZADD were not run pipelined.
+- p50 is the median only. Add p95/p99 from `redis-benchmark` without `-q` if you want
+  to quote tail latency.
+
+### Still to do
+
+With persistence on, also record `-appendfsync everysec` versus `always`, and run
+INCR, LPUSH and ZADD pipelined.
