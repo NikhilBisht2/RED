@@ -13,9 +13,12 @@ func registerPersistenceCommands(r *Registry) {
 // commands with the shortest log that rebuilds the current data.
 //
 // Real Redis does this in a forked child process, hence "BG" (background). We
-// do it synchronously while holding the write lock, so writes pause for the
-// duration (reads do not). The reply keeps the same text so existing clients
-// are happy.
+// do it SYNCHRONOUSLY while holding the write lock, so writes pause for the
+// duration (reads do not) and the rewrite is finished when the reply arrives.
+// The reply says so instead of claiming a background job was started.
+//
+// This is also the recovery path after an append-only file failure: a
+// successful rewrite builds a fresh file from memory and re-enables writes.
 func cmdBGRewriteAOF(c *Context, args [][]byte) resp.Value {
 	if c.Registry.rewrite == nil {
 		return resp.Error("ERR the append-only file is not enabled (start the server with -aof)")
@@ -23,5 +26,5 @@ func cmdBGRewriteAOF(c *Context, args [][]byte) resp.Value {
 	if err := c.Registry.rewrite(); err != nil {
 		return resp.Error("ERR append-only file rewrite failed: " + err.Error())
 	}
-	return resp.SimpleString("Background append only file rewriting started")
+	return resp.SimpleString("Append only file rewrite completed (synchronous, not in the background)")
 }

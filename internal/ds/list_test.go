@@ -2,6 +2,7 @@ package ds
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -344,4 +345,19 @@ func modelRemove(model []string, count int, v string, reported int) ([]string, i
 		panic(fmt.Sprintf("List.Remove reported %d, the model removed %d", reported, removed))
 	}
 	return out, removed
+}
+
+// LREM with the smallest possible count used to overflow when negated
+// (-MinInt == MinInt), which made the tail scan remove nothing.
+func TestListRemoveMinIntCountRemovesAllFromTail(t *testing.T) {
+	l := NewList()
+	for _, v := range []string{"a", "x", "a", "y", "a"} {
+		l.PushBack([]byte(v))
+	}
+	if got := l.Remove(math.MinInt, []byte("a")); got != 3 {
+		t.Fatalf("Remove(MinInt) removed %d, want 3", got)
+	}
+	if l.Len() != 2 {
+		t.Fatalf("len = %d, want 2", l.Len())
+	}
 }

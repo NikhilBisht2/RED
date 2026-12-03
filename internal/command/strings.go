@@ -253,11 +253,14 @@ func setexCmd(name string, unit time.Duration) Handler {
 // MGET key [key ...] -> an array with one entry per key: the value, or null if
 // the key is missing OR holds a non-string (MGET never returns WRONGTYPE).
 func cmdMGet(c *Context, args [][]byte) resp.Value {
-	items := make([]resp.Value, len(args)-1)
-	for i, key := range args[1:] {
+	// One atomic snapshot of every key (a concurrent MSET is seen entirely or
+	// not at all). A key holding a non-string gives null, like Redis.
+	found := c.Store.MGet(bytesToStrings(args[1:]))
+	items := make([]resp.Value, len(found))
+	for i, f := range found {
 		items[i] = replyNull
-		if e, ok := c.Store.Get(string(key)); ok {
-			if b, isString := e.Str(); isString {
+		if f.OK {
+			if b, isString := f.Entry.Str(); isString {
 				items[i] = resp.Bulk(b)
 			}
 		}
@@ -269,17 +272,17 @@ func cmdMGet(c *Context, args [][]byte) resp.Value {
 //
 // args holds the name plus pairs, so its length must be odd.
 //
-// KNOWN LIMITATION: each key is written separately, so another client can see
-// the command half applied. Real Redis is atomic here because it is
-// single-threaded. Making this atomic needs a multi-key operation in the
-// store.
+// The whole assignment is one Store.MSet call, so it is atomic: no other client
+// can see some of the keys updated and the rest not.
 func cmdMSet(c *Context, args [][]byte) resp.Value {
 	if len(args)%2 == 0 {
 		return wrongArgs("mset")
 	}
+	pairs := make([]store.Pair, 0, len(args)/2)
 	for i := 1; i < len(args); i += 2 {
-		c.Store.Set(string(args[i]), store.NewString(args[i+1]), time.Time{})
+		pairs = append(pairs, store.Pair{Key: string(args[i]), Entry: store.NewString(args[i+1])})
 	}
+	c.Store.MSet(pairs)
 	return replyOK
 }
 

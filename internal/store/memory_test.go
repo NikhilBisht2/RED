@@ -545,3 +545,111 @@ func BenchmarkSetParallel(b *testing.B) {
 		}
 	})
 }
+
+// ---------- MSet / MGet / ExpireIf ----------
+
+func TestMSetAndMGet(t *testing.T) {
+	clock := newFakeClock()
+	m := NewMemoryWithClock(clock.Now)
+	m.Set("old", NewString([]byte("x")), clock.Now().Add(time.Minute))
+
+	m.MSet([]Pair{
+		{"a", NewString([]byte("1"))},
+		{"old", NewString([]byte("y"))}, // overwrite clears the TTL, like Set
+		{"a", NewString([]byte("2"))},   // duplicate key: the later pair wins
+	})
+
+	got := m.MGet([]string{"a", "missing", "old"})
+	if len(got) != 3 {
+		t.Fatalf("MGet returned %d results, want 3", len(got))
+	}
+	if s, _ := got[0].Entry.Str(); !got[0].OK || string(s) != "2" {
+		t.Errorf("a = %+v, want 2", got[0])
+	}
+	if got[1].OK {
+		t.Errorf("missing key reported as present: %+v", got[1])
+	}
+	if _, status := m.TTL("old"); status != TTLNoExpiry {
+		t.Errorf("MSet should clear the old TTL, got status %v", status)
+	}
+
+	clock.Advance(time.Hour)
+	m.Set("short", NewString([]byte("v")), clock.Now().Add(time.Second))
+	clock.Advance(2 * time.Second)
+	if m.MGet([]string{"short"})[0].OK {
+		t.Error("MGet returned an expired key")
+	}
+}
+
+func TestExpireIfConditions(t *testing.T) {
+	clock := newFakeClock()
+	m := NewMemoryWithClock(clock.Now)
+	at := func(d time.Duration) time.Time { return clock.Now().Add(d) }
+
+	m.Set("k", NewString([]byte("v")), time.Time{})
+	cases := []struct {
+		name string
+		at   time.Duration
+		cond ExpireCond
+		want bool
+	}{
+		{"XX on key without ttl", 10 * time.Second, CondXX, false},
+		{"GT on key without ttl", 10 * time.Second, CondGT, false},
+		{"LT on key without ttl", 10 * time.Second, CondLT, true},
+		{"NX on key without ttl", 20 * time.Second, CondNX, false}, // LT above already gave it a TTL
+	}
+	for _, c := range cases {
+		if got := m.ExpireIf("k", at(c.at), c.cond); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Now k has a 10s TTL.
+	if got := m.ExpireIf("k", at(20*time.Second), CondNX); got {
+		t.Error("NX must refuse when a TTL exists")
+	}
+	if got := m.ExpireIf("k", at(5*time.Second), CondGT); got {
+		t.Error("GT must refuse a shorter expiry")
+	}
+	if got := m.ExpireIf("k", at(30*time.Second), CondGT); !got {
+		t.Error("GT must accept a longer expiry")
+	}
+	if got := m.ExpireIf("k", at(40*time.Second), CondXX|CondLT); got {
+		t.Error("XX|LT must refuse a longer expiry")
+	}
+	if got := m.ExpireIf("k", at(15*time.Second), CondXX|CondLT); !got {
+		t.Error("XX|LT must accept a shorter expiry on a key with a TTL")
+	}
+	if m.ExpireIf("missing", at(time.Second), CondNX) {
+		t.Error("ExpireIf on a missing key must be false")
+	}
+	if m.ExpireIf("k", time.Time{}, 0) {
+		t.Error("zero time must be rejected")
+	}
+}
+
+func TestMSetMGetAreAtomicAtTheStoreLevel(t *testing.T) {
+	m := NewMemory()
+	m.MSet([]Pair{{"a", NewString([]byte("0"))}, {"b", NewString([]byte("0"))}})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 20000; i++ {
+			v := []byte(strconv.Itoa(i))
+			m.MSet([]Pair{{"a", NewString(v)}, {"b", NewString(v)}})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20000; i++ {
+			r := m.MGet([]string{"a", "b"})
+			a, _ := r[0].Entry.Str()
+			b, _ := r[1].Entry.Str()
+			if string(a) != string(b) {
+				t.Errorf("torn read: a=%s b=%s", a, b)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}

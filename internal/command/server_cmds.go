@@ -1,6 +1,7 @@
 package command
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -84,6 +85,18 @@ func cmdInfo(c *Context, args [][]byte) resp.Value {
 	var b strings.Builder
 	b.WriteString("# Server\r\n")
 	b.WriteString("redisgo_version:0.1.0\r\n")
+	b.WriteString("\r\n# Persistence\r\n")
+	if c.Registry.health == nil {
+		b.WriteString("aof_enabled:0\r\n")
+	} else {
+		b.WriteString("aof_enabled:1\r\n")
+		if err := c.Registry.health(); err != nil {
+			b.WriteString("aof_last_write_status:err\r\n")
+			b.WriteString("aof_last_error:" + oneLine(err) + "\r\n")
+		} else {
+			b.WriteString("aof_last_write_status:ok\r\n")
+		}
+	}
 	b.WriteString("\r\n# Keyspace\r\n")
 	if n := c.Store.Len(); n > 0 {
 		b.WriteString("db0:keys=" + strconv.Itoa(n) + "\r\n")
@@ -106,12 +119,35 @@ func cmdCommand(c *Context, args [][]byte) resp.Value {
 	return replyEmptyArray
 }
 
-// configValues are the few settings we can truthfully report. redis-benchmark
-// asks for "save" and "appendonly" at startup and prints a warning if it gets
-// no answer. Update these when snapshots and the AOF exist.
-var configValues = []struct{ name, value string }{
-	{"appendonly", "no"},
-	{"save", ""},
+// defaultSettings are what CONFIG GET reports when the engine did not say
+// otherwise (WithSettings). redis-benchmark asks for "save" and "appendonly" at
+// startup and prints a warning if it gets no answer. engine.Open overrides
+// "appendonly" and "appendfsync" with the real runtime values.
+var defaultSettings = map[string]string{
+	"appendonly": "no",
+	"save":       "",
+}
+
+// configEntries returns the settings CONFIG GET can report, sorted by name:
+// the defaults overlaid with the runtime configuration.
+func (r *Registry) configEntries() []struct{ name, value string } {
+	merged := make(map[string]string, len(defaultSettings)+len(r.settings))
+	for k, v := range defaultSettings {
+		merged[k] = v
+	}
+	for k, v := range r.settings {
+		merged[k] = v
+	}
+	names := make([]string, 0, len(merged))
+	for k := range merged {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := make([]struct{ name, value string }, len(names))
+	for i, k := range names {
+		out[i].name, out[i].value = k, merged[k]
+	}
+	return out
 }
 
 // CONFIG GET pattern [pattern ...] -> a flat array: name, value, name, value ...
@@ -125,7 +161,7 @@ func cmdConfig(c *Context, args [][]byte) resp.Value {
 		return wrongArgs("config|get")
 	}
 	items := []resp.Value{}
-	for _, cv := range configValues {
+	for _, cv := range c.Registry.configEntries() {
 		for _, pattern := range args[2:] {
 			if store.Match(string(pattern), cv.name) {
 				items = append(items, resp.Bulk([]byte(cv.name)), resp.Bulk([]byte(cv.value)))

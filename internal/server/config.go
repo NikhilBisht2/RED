@@ -13,7 +13,9 @@ import (
 //	cfg.Addr = ":7000"
 type Config struct {
 	// Addr is the TCP address to listen on, e.g. ":6379" (all interfaces) or
-	// "127.0.0.1:6379" (this machine only).
+	// "127.0.0.1:6379" (this machine only). The default is loopback only: the
+	// server has no authentication or TLS, so exposing it must be a deliberate
+	// choice (-addr :6379).
 	Addr string
 
 	// IdleTimeout closes a client that sends nothing for this long.
@@ -31,7 +33,8 @@ type Config struct {
 	WriteTimeout time.Duration
 
 	// MaxClients caps simultaneous connections. Extra clients get
-	// "-ERR max number of clients reached" and are disconnected. 0 = unlimited.
+	// "-ERR max number of clients reached" and are disconnected. 0 = unlimited
+	// (the default is 10000, the same as Redis).
 	MaxClients int
 
 	// Logger receives connection-level events. nil means slog.Default().
@@ -41,10 +44,10 @@ type Config struct {
 // DefaultConfig returns sensible defaults.
 func DefaultConfig() Config {
 	return Config{
-		Addr:         ":6379",
+		Addr:         "127.0.0.1:6379",
 		IdleTimeout:  0,
 		WriteTimeout: 10 * time.Second,
-		MaxClients:   0,
+		MaxClients:   10000,
 		Logger:       nil,
 	}
 }

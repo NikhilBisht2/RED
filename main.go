@@ -29,7 +29,7 @@ import (
 
 func main() {
 	cfg := server.DefaultConfig()
-	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "address to listen on")
+	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "address to listen on (default is loopback only; use :6379 to accept remote clients, but note there is no auth or TLS)")
 	flag.DurationVar(&cfg.IdleTimeout, "idle-timeout", 0, "disconnect idle clients after this long (0 = never)")
 	flag.IntVar(&cfg.MaxClients, "max-clients", 0, "maximum simultaneous clients (0 = unlimited)")
 	aofPath := flag.String("aof", "", "append-only file for persistence (empty = keep data in memory only)")
@@ -78,13 +78,21 @@ func main() {
 	slog.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("shutdown did not finish cleanly", "err", err)
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		// Some command handlers may still be running. A write they finish
+		// after the log is closed is refused with an error reply (the log
+		// reports "closed"), never acknowledged, but the shutdown was not
+		// clean, so say so and exit non-zero.
+		slog.Error("shutdown did not finish cleanly: connections were force-closed", "err", shutdownErr)
 	}
 	// Close the log LAST, after the server stopped accepting commands, so the
 	// final flush + fsync covers every write that was ever acknowledged.
 	if err := db.Close(); err != nil {
 		slog.Error("closing the append-only file failed", "err", err)
+		os.Exit(1)
+	}
+	if shutdownErr != nil {
 		os.Exit(1)
 	}
 	slog.Info("bye")

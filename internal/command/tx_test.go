@@ -129,7 +129,7 @@ func TestTransactionWithCollections(t *testing.T) {
 // that succeeded, EXEC. Reads and failed commands are not logged.
 func TestExecIsLoggedAsABlock(t *testing.T) {
 	var logged [][]string
-	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) { logged = append(logged, asStrings(a)) }))
+	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) error { logged = append(logged, asStrings(a)); return nil }))
 	s := session(1)
 	run(t, r, "SET", "text", "abc")
 	logged = nil
@@ -149,7 +149,7 @@ func TestExecIsLoggedAsABlock(t *testing.T) {
 
 func TestEmptyAndReadOnlyTransactionsAreNotLogged(t *testing.T) {
 	var logged [][]string
-	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) { logged = append(logged, asStrings(a)) }))
+	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) error { logged = append(logged, asStrings(a)); return nil }))
 	s := session(1)
 
 	runAs(r, s, "MULTI")
@@ -166,7 +166,7 @@ func TestEmptyAndReadOnlyTransactionsAreNotLogged(t *testing.T) {
 // same data: this is exactly what happens at startup.
 func TestLoggedTransactionReplays(t *testing.T) {
 	var logged [][]string
-	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) { logged = append(logged, asStrings(a)) }))
+	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) error { logged = append(logged, asStrings(a)); return nil }))
 	s := session(1)
 	runAs(r, s, "MULTI")
 	runAs(r, s, "SET", "a", "1")

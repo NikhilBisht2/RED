@@ -132,12 +132,25 @@ func openAppend(path string) (*os.File, error) {
 // Path returns the log file's path.
 func (a *AOF) Path() string { return a.opts.Path }
 
-// Err returns the most recent write error, or nil. A non-nil value means the
-// log may be missing commands (for example the disk is full) and the data is no
-// longer fully protected.
+// Err returns the first unrecovered write or fsync error, or nil while the log
+// is healthy. A non-nil value means the log can no longer be trusted: Append
+// refuses to write (see Append) until a successful Rewrite replaces the file.
 func (a *AOF) Err() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.err
+}
+
+// Health reports whether the log can accept writes right now: nil if so,
+// otherwise the sticky failure from Err, or errClosed once the log is closed.
+// The registry polls it (command.WithPersistenceHealth) to refuse writes that
+// could not be persisted.
+func (a *AOF) Health() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.f == nil {
+		return errClosed
+	}
 	return a.err
 }
 
@@ -161,9 +174,25 @@ func (a *AOF) Err() error {
 // is written before the command, and Replay moves a replay clock to that time
 // before running what follows. A zero now writes no marker (tests use that).
 //
-// The hook cannot return an error (the command already ran and was answered),
-// so failures are logged and remembered in Err() instead.
-func (a *AOF) Append(now time.Time, args [][]byte) {
+// # Failure contract
+//
+// Append returns an error when the command could not be logged (disk full, I/O
+// error, failed fsync under FsyncAlways, or the log is closed). The registry
+// turns that into an error reply, so a client is never told "OK" for a write
+// that is not in the log.
+//
+// The first failure is STICKY: the error is remembered, and every later Append
+// returns it immediately without touching the file. After a partial write the
+// file may end in half a record, and appending more behind it would bury
+// later commands behind a torn entry that replay discards. (Likewise, after a
+// failed fsync the kernel may have dropped the dirty pages, so retrying the
+// fsync would prove nothing.) A successful Rewrite builds a fresh file from the
+// in-memory data and clears the failure.
+//
+// A write that fails to log has ALREADY been applied in memory. There is no
+// rollback; the reply says so, and the registry refuses further writes until
+// the log is healthy again.
+func (a *AOF) Append(now time.Time, args [][]byte) error {
 	items := make([]resp.Value, len(args))
 	for i, arg := range args {
 		items[i] = resp.Bulk(arg)
@@ -172,41 +201,47 @@ func (a *AOF) Append(now time.Time, args [][]byte) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.f == nil {
-		return
+		return errClosed
+	}
+	if a.err != nil {
+		return a.err // sticky: see "Failure contract" above
 	}
 
 	if !now.IsZero() {
 		if ms := now.UnixMilli(); ms != a.lastTS {
 			marker := timeMarker(ms)
 			if err := a.w.WriteValue(marker); err != nil {
-				a.fail(err)
-				return
+				return a.fail(err)
 			}
 			a.lastTS = ms
 		}
 	}
 	if err := a.w.WriteValue(resp.Array(items...)); err != nil {
-		a.fail(err)
-		return
+		return a.fail(err)
 	}
 	// Hand the bytes to the OS right away (survives a crash of this process).
 	if err := a.w.Flush(); err != nil {
-		a.fail(err)
-		return
+		return a.fail(err)
 	}
 	a.dirty = true
 
 	if a.opts.Fsync == FsyncAlways {
 		if err := a.syncLocked(); err != nil {
-			a.fail(err)
+			return a.fail(err)
 		}
 	}
+	return nil
 }
 
-// fail records and reports a write error. Caller holds a.mu.
-func (a *AOF) fail(err error) {
-	a.err = err
-	a.log.Error("append-only file write failed", "path", a.opts.Path, "err", err)
+// fail records a write error (the first one wins) and returns the error that
+// was recorded, so callers can `return a.fail(err)`. Caller holds a.mu.
+func (a *AOF) fail(err error) error {
+	if a.err == nil {
+		a.err = err
+		a.log.Error("append-only file write failed; writes are refused until BGREWRITEAOF succeeds",
+			"path", a.opts.Path, "err", err)
+	}
+	return a.err
 }
 
 // Sync flushes buffered data and forces the file to disk now.

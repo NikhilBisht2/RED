@@ -107,6 +107,28 @@ func (m *Memory) Set(key string, e Entry, expiresAt time.Time) {
 	}
 }
 
+func (m *Memory) MSet(pairs []Pair) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, p := range pairs {
+		m.data[p.Key] = p.Entry
+		delete(m.expires, p.Key) // like Set: a plain overwrite clears the TTL
+	}
+}
+
+func (m *Memory) MGet(keys []string) []Lookup {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now() // one instant for the whole read, so expiry is consistent too
+	out := make([]Lookup, len(keys))
+	for i, k := range keys {
+		out[i].Entry, out[i].OK = m.lookupLocked(k, now)
+	}
+	return out
+}
+
 func (m *Memory) Update(key string, fn UpdateFunc) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -174,6 +196,10 @@ func (m *Memory) Exists(keys ...string) int {
 }
 
 func (m *Memory) Expire(key string, at time.Time) bool {
+	return m.ExpireIf(key, at, 0)
+}
+
+func (m *Memory) ExpireIf(key string, at time.Time, cond ExpireCond) bool {
 	// A zero time would be interpreted as "expired in year 1" and instantly
 	// kill the key (and the zero time also means "no TTL" elsewhere). Reject it.
 	if at.IsZero() {
@@ -187,6 +213,21 @@ func (m *Memory) Expire(key string, at time.Time) bool {
 	if _, ok := m.lookupLocked(key, now); !ok {
 		return false
 	}
+
+	// Conditions are checked against the current TTL, under the same lock that
+	// then applies the change, so check and write cannot be separated.
+	cur, hasTTL := m.expires[key]
+	switch {
+	case cond&CondNX != 0 && hasTTL:
+		return false
+	case cond&CondXX != 0 && !hasTTL:
+		return false
+	case cond&CondGT != 0 && (!hasTTL || !at.After(cur)):
+		return false
+	case cond&CondLT != 0 && hasTTL && !at.Before(cur):
+		return false
+	}
+
 	if !at.After(now) {
 		// Expiry in the past or right now: Redis deletes the key immediately
 		// and still reports success. We do the same instead of leaving a

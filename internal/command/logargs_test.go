@@ -85,7 +85,7 @@ func TestLoggableArgs(t *testing.T) {
 // deadline no matter WHEN it is replayed.
 func TestLoggedExpiryIsAbsolute(t *testing.T) {
 	var logged [][]string
-	r2, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) { logged = append(logged, asStrings(a)) }))
+	r2, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, a [][]byte) error { logged = append(logged, asStrings(a)); return nil }))
 
 	run(t, r2, "SET", "k", "v", "EX", "100")
 	if len(logged) != 1 {

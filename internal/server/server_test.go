@@ -385,3 +385,14 @@ func TestListenAndServe(t *testing.T) {
 		t.Errorf("ListenAndServe = %v", err)
 	}
 }
+
+func TestDefaultConfigIsSafe(t *testing.T) {
+	cfg := DefaultConfig()
+	// No authentication and no TLS: by default listen on this machine only.
+	if !strings.HasPrefix(cfg.Addr, "127.0.0.1:") {
+		t.Errorf("default Addr = %q, want a loopback address", cfg.Addr)
+	}
+	if cfg.MaxClients <= 0 {
+		t.Errorf("default MaxClients = %d, want a finite limit", cfg.MaxClients)
+	}
+}

@@ -183,11 +183,16 @@ func (a *AOF) Rewrite(st store.Store) error {
 
 	// Make everything already in the old log durable, then close it. The file
 	// must be closed before the rename: Windows refuses to replace an open file.
-	if err := a.syncLocked(); err != nil {
+	//
+	// Exception: if the log has already failed (a.err != nil) its buffered
+	// writer is broken and the old file is about to be discarded anyway, so a
+	// failed sync or close must not block the rewrite: it is the recovery path.
+	healing := a.err != nil
+	if err := a.syncLocked(); err != nil && !healing {
 		os.Remove(tmp)
 		return fmt.Errorf("persistence: sync before rewrite: %w", err)
 	}
-	if err := a.f.Close(); err != nil {
+	if err := a.f.Close(); err != nil && !healing {
 		a.f = nil
 		os.Remove(tmp)
 		return fmt.Errorf("persistence: close before rewrite: %w", err)
@@ -205,8 +210,9 @@ func (a *AOF) Rewrite(st store.Store) error {
 	// after a failed one it is the old log, so the server can carry on.
 	f, openErr := openAppend(a.opts.Path)
 	if openErr != nil {
-		// The AOF is unusable; a.f stays nil, so Append becomes a no-op and
-		// Close still works. Surface the problem loudly.
+		// The AOF is unusable; a.f stays nil, so Append returns errClosed (the
+		// registry then refuses writes) and Close still works. Surface the
+		// problem loudly.
 		a.fail(openErr)
 		return openErr
 	}
@@ -215,6 +221,13 @@ func (a *AOF) Rewrite(st store.Store) error {
 
 	if renameErr != nil {
 		return fmt.Errorf("persistence: replace log: %w", renameErr)
+	}
+	// The new file was built from the in-memory data and fsynced, so it holds
+	// everything, including any write that earlier failed to reach the old
+	// log. That makes the log trustworthy again: clear a sticky failure.
+	if a.err != nil {
+		a.log.Info("append-only file rewritten; persistence is healthy again", "path", a.opts.Path)
+		a.err = nil
 	}
 	return nil
 }

@@ -1,5 +1,7 @@
 package ds
 
+import "math"
+
 // List is a doubly linked list of byte strings: the value behind the Redis
 // list commands.
 //
@@ -183,7 +185,9 @@ func (l *List) Trim(start, stop int) {
 //	count == 0 remove every match
 func (l *List) Remove(count int, v []byte) int {
 	limit := count
-	if limit < 0 {
+	if limit == math.MinInt {
+		limit = math.MaxInt // -MinInt overflows back to MinInt; clamp: "remove all" either way
+	} else if limit < 0 {
 		limit = -limit
 	}
 	removed := 0

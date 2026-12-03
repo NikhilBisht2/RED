@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"time"
 
 	"red/internal/resp"
@@ -80,15 +81,59 @@ func expireCmd(name string, unit time.Duration, absolute bool) Handler {
 		if !ok {
 			return errReply(errNotInteger)
 		}
+		// Options come after the number: [NX | XX | GT | LT]. They are parsed
+		// (and rejected if invalid) before anything changes, so a command with
+		// a bad option never has a partial effect.
+		cond, err := parseExpireOptions(args[3:])
+		if err != nil {
+			return errReply(err)
+		}
 		at, ok := resolveExpiry(c.Now(), n, unit, absolute)
 		if !ok {
 			return errReply(invalidExpire(name))
 		}
-		if c.Store.Expire(string(args[1]), at) {
+		if c.Store.ExpireIf(string(args[1]), at, cond) {
 			return replyOne
 		}
 		return replyZero
 	}
+}
+
+// parseExpireOptions turns the trailing arguments of EXPIRE & co into store
+// conditions. It follows Redis 7:
+//
+//	NX  only if the key has no expiry
+//	XX  only if the key has an expiry
+//	GT  only if the new expiry is later than the current one
+//	LT  only if the new expiry is earlier than the current one
+//
+// NX cannot be combined with XX, GT or LT, and GT cannot be combined with LT.
+// Anything else is an error: an option we do not understand must never be
+// silently ignored, or the client believes a condition was enforced when it
+// was not.
+func parseExpireOptions(opts [][]byte) (store.ExpireCond, error) {
+	var cond store.ExpireCond
+	for _, o := range opts {
+		switch {
+		case equalFold(o, "nx"):
+			cond |= store.CondNX
+		case equalFold(o, "xx"):
+			cond |= store.CondXX
+		case equalFold(o, "gt"):
+			cond |= store.CondGT
+		case equalFold(o, "lt"):
+			cond |= store.CondLT
+		default:
+			return 0, errors.New("ERR Unsupported option " + string(o))
+		}
+	}
+	if cond&store.CondNX != 0 && cond&(store.CondXX|store.CondGT|store.CondLT) != 0 {
+		return 0, errors.New("ERR NX and XX, GT or LT options at the same time are not compatible")
+	}
+	if cond&store.CondGT != 0 && cond&store.CondLT != 0 {
+		return 0, errors.New("ERR GT and LT options at the same time are not compatible")
+	}
+	return cond, nil
 }
 
 // ttlCmd builds TTL (seconds) and PTTL (milliseconds).

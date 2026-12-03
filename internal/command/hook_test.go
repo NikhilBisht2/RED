@@ -20,10 +20,11 @@ type recorder struct {
 	logs [][]string
 }
 
-func (r *recorder) hook(_ time.Time, args [][]byte) {
+func (r *recorder) hook(_ time.Time, args [][]byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.logs = append(r.logs, asStrings(args))
+	return nil
 }
 
 func (r *recorder) all() [][]string {
@@ -122,7 +123,7 @@ func TestBGRewriteAOFCallsTheRewriteFunction(t *testing.T) {
 		WithRewrite(func() error { calls++; return nil }),
 	)
 
-	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Background append only file rewriting started"))
+	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Append only file rewrite completed (synchronous, not in the background)"))
 	if calls != 1 {
 		t.Fatalf("rewrite function called %d times", calls)
 	}
@@ -153,7 +154,7 @@ func TestRewriteBlocksWrites(t *testing.T) {
 		return nil
 	}))
 
-	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Background append only file rewriting started"))
+	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Append only file rewrite completed (synchronous, not in the background)"))
 
 	deadline := time.Now().Add(2 * time.Second)
 	for !writeDone.Load() { // after the rewrite, the blocked write goes through
@@ -179,7 +180,7 @@ func TestRewriteDoesNotBlockReads(t *testing.T) {
 		}
 	}))
 	run(t, r, "SET", "k", "v")
-	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Background append only file rewriting started"))
+	wantReply(t, run(t, r, "BGREWRITEAOF"), resp.SimpleString("Append only file rewrite completed (synchronous, not in the background)"))
 }
 
 func TestContextNowIsFixedPerCommand(t *testing.T) {

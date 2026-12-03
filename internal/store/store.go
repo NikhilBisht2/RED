@@ -36,6 +36,34 @@ const (
 	Remove // delete the key (and its TTL)
 )
 
+// Pair is one key/value assignment for Store.MSet.
+type Pair struct {
+	Key   string
+	Entry Entry
+}
+
+// Lookup is one result of Store.MGet: the live entry, or OK=false if the key is
+// missing or expired.
+type Lookup struct {
+	Entry Entry
+	OK    bool
+}
+
+// ExpireCond is a set of conditions for Store.ExpireIf, mirroring the NX, XX,
+// GT and LT options of Redis EXPIRE. Several may be combined; every set
+// condition must hold. The zero value means "always set the expiry".
+//
+// A key without a TTL counts as having an infinite TTL for GT and LT, exactly
+// like Redis: GT never succeeds on it and LT always does.
+type ExpireCond uint8
+
+const (
+	CondNX ExpireCond = 1 << iota // only if the key has no expiry
+	CondXX                        // only if the key already has an expiry
+	CondGT                        // only if the new expiry is later than the current one
+	CondLT                        // only if the new expiry is earlier than the current one
+)
+
 // UpdateFunc is an atomic read-modify-write step. Update calls it while the
 // store's lock is held:
 //
@@ -67,6 +95,17 @@ type Store interface {
 	// Any previous TTL is replaced (plain SET clears the TTL in Redis).
 	Set(key string, e Entry, expiresAt time.Time)
 
+	// MSet stores every pair as ONE atomic step: no other store call can observe
+	// some of the pairs written and the rest not. Like Set, each pair replaces
+	// any previous value of any kind and clears the key's TTL. If a key appears
+	// twice the later pair wins.
+	MSet(pairs []Pair)
+
+	// MGet looks up every key as ONE atomic step, so the result is a consistent
+	// snapshot even while other clients write. The result has one Lookup per
+	// key, in order.
+	MGet(keys []string) []Lookup
+
 	// Update runs fn atomically on key. Use it for every read-modify-write
 	// command (INCR, APPEND, LPUSH...). Doing Get then Set yourself is a race:
 	// two clients can read the same value and one update is lost.
@@ -85,6 +124,11 @@ type Store interface {
 	// if the key does not exist, or if at is the zero time (use Persist to
 	// remove a TTL). If at is not in the future the key is deleted immediately.
 	Expire(key string, at time.Time) bool
+
+	// ExpireIf is Expire with conditions (see ExpireCond). The check and the
+	// write happen atomically. It returns false if the key does not exist, if
+	// at is the zero time, or if a condition is not met (nothing is changed).
+	ExpireIf(key string, at time.Time, cond ExpireCond) bool
 
 	// Persist removes the TTL. It returns true only if the key existed AND had a TTL.
 	Persist(key string) bool

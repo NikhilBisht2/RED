@@ -203,8 +203,9 @@ func TestRegistersTheExpectedCommands(t *testing.T) {
 
 func TestWriteHookSeesOnlySuccessfulWrites(t *testing.T) {
 	var logged []string
-	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, args [][]byte) {
+	r, _, _ := newTestRegistry(t, WithWriteHook(func(_ time.Time, args [][]byte) error {
 		logged = append(logged, string(args[0]))
+		return nil
 	}))
 
 	wantOK(t, run(t, r, "SET", "n", "1")) // write, ok      -> logged

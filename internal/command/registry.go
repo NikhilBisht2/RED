@@ -97,12 +97,14 @@ func (c *Context) Now() time.Time { return c.now }
 // Lock order is always execMu, then writeMu, then the store's own mutex. As
 // long as every code path follows it, deadlock is impossible.
 type Registry struct {
-	cmds    map[string]*Command
-	store   store.Store
-	now     func() time.Time
-	onWrite func(now time.Time, args [][]byte) // the write hook (nil = no logging)
-	rewrite func() error                       // compacts the AOF (nil = persistence off)
-	broker  *pubsub.Broker
+	cmds     map[string]*Command
+	store    store.Store
+	now      func() time.Time
+	onWrite  func(now time.Time, args [][]byte) error // the write hook (nil = no logging)
+	health   func() error                             // nil while the log is healthy (nil func = no persistence)
+	rewrite  func() error                             // compacts the AOF (nil = persistence off)
+	settings map[string]string                        // runtime configuration reported by CONFIG GET
+	broker   *pubsub.Broker
 
 	writeMu sync.Mutex
 	execMu  sync.RWMutex
@@ -127,12 +129,38 @@ func WithClock(now func() time.Time) Option {
 // append-only file uses this, so no command handler ever has to think about
 // persistence.
 //
+// The hook returns an error when the command could not be logged. The client
+// then gets an error reply instead of OK, because the write is applied in
+// memory but would not survive a restart (see persistence.AOF.Append for the
+// full failure contract).
+//
 // The arguments are not always what the client typed: relative expiry times
 // are rewritten to absolute ones first (see loggableArgs). The hook is called
 // while the registry's write lock is held, so calls arrive in exactly the order
 // the commands ran, one at a time.
-func WithWriteHook(fn func(now time.Time, args [][]byte)) Option {
+func WithWriteHook(fn func(now time.Time, args [][]byte) error) Option {
 	return func(r *Registry) { r.onWrite = fn }
+}
+
+// WithPersistenceHealth sets a function that reports whether the log is
+// healthy (nil) or broken (an error). While it reports an error every write
+// command is refused up front with -MISCONF, before it touches the data, so
+// the server stops accepting writes it cannot persist. BGREWRITEAOF is exempt:
+// it is how the log is repaired. INFO also reports this status.
+func WithPersistenceHealth(fn func() error) Option {
+	return func(r *Registry) { r.health = fn }
+}
+
+// WithSettings provides the real runtime configuration that CONFIG GET
+// reports (for example "appendonly" -> "yes"). Settings not given here keep
+// their built-in defaults.
+func WithSettings(settings map[string]string) Option {
+	return func(r *Registry) {
+		r.settings = make(map[string]string, len(settings))
+		for k, v := range settings {
+			r.settings[k] = v
+		}
+	}
 }
 
 // WithRewrite sets the function BGREWRITEAOF calls to compact the append-only
@@ -325,6 +353,16 @@ func (r *Registry) run(cmd *Command, args [][]byte, s *server.Session, now time.
 
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
+
+	// Refuse writes up front while the log is broken: better an honest error
+	// than data that is acknowledged but would vanish on restart. (Exclusive
+	// commands like BGREWRITEAOF still run: they are the way back to health.)
+	if cmd.Flags&FlagWrite != 0 {
+		if err := r.persistenceError(); err != nil {
+			return writesDisabledReply(err)
+		}
+	}
+
 	reply := cmd.Fn(&ctx, args)
 
 	// Only log commands that succeeded. A command can also "succeed" without
@@ -334,11 +372,39 @@ func (r *Registry) run(cmd *Command, args [][]byte, s *server.Session, now time.
 		entry := loggableArgs(args, ctx.now)
 		if collect != nil {
 			*collect = append(*collect, entry)
-		} else {
-			r.onWrite(now, entry)
+		} else if err := r.onWrite(now, entry); err != nil {
+			// The command already ran, so the change is in memory but not in
+			// the log. Do not pretend otherwise.
+			return persistFailedReply(err)
 		}
 	}
 	return reply
+}
+
+// persistenceError returns the log's current failure, or nil if the log is
+// healthy or persistence is off.
+func (r *Registry) persistenceError() error {
+	if r.health == nil {
+		return nil
+	}
+	return r.health()
+}
+
+// oneLine makes an error message safe to put in a RESP error (no CR or LF).
+func oneLine(err error) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(err.Error())
+}
+
+// writesDisabledReply answers a write that was refused because the log is broken.
+func writesDisabledReply(err error) resp.Value {
+	return resp.Error("MISCONF The append-only file cannot be written (" + oneLine(err) +
+		"), so write commands are disabled. Fix the problem, then run BGREWRITEAOF to recover.")
+}
+
+// persistFailedReply answers a write that ran but could not be logged.
+func persistFailedReply(err error) resp.Value {
+	return resp.Error("MISCONF Could not write to the append-only file (" + oneLine(err) +
+		"): this write was applied in memory but is NOT persisted, and further writes are disabled until BGREWRITEAOF succeeds.")
 }
 
 // SessionClosed implements server.SessionCloser. The server calls it once when

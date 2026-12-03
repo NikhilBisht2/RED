@@ -82,6 +82,12 @@ func cmdExec(c *Context, args [][]byte) resp.Value {
 	defer r.execMu.Unlock()
 	now := c.now // one instant for the whole transaction
 
+	// If the log is already broken, refuse the whole transaction before any of
+	// it runs (rather than half-applying it with every write refused).
+	if err := r.persistenceError(); err != nil && queueHasWrite(r, queue) {
+		return writesDisabledReply(err)
+	}
+
 	replies := make([]resp.Value, len(queue))
 	var logged [][][]byte
 	collect := &logged
@@ -94,11 +100,28 @@ func cmdExec(c *Context, args [][]byte) resp.Value {
 	}
 
 	if len(logged) > 0 {
-		r.onWrite(now, [][]byte{[]byte("MULTI")})
-		for _, entry := range logged {
-			r.onWrite(now, entry)
+		block := make([][][]byte, 0, len(logged)+2)
+		block = append(block, [][]byte{[]byte("MULTI")})
+		block = append(block, logged...)
+		block = append(block, [][]byte{[]byte("EXEC")})
+		for _, entry := range block {
+			if err := r.onWrite(now, entry); err != nil {
+				// The transaction already ran in memory; the log has none (or
+				// only an unfinished MULTI, which replay ignores). Report the
+				// failure instead of the replies.
+				return persistFailedReply(err)
+			}
 		}
-		r.onWrite(now, [][]byte{[]byte("EXEC")})
 	}
 	return resp.Array(replies...)
+}
+
+// queueHasWrite reports whether any queued command is a write.
+func queueHasWrite(r *Registry, queue [][][]byte) bool {
+	for _, q := range queue {
+		if cmd, _ := r.resolve(q); cmd != nil && cmd.Flags&FlagWrite != 0 {
+			return true
+		}
+	}
+	return false
 }

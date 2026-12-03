@@ -31,6 +31,7 @@ package engine
 import (
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -136,7 +137,14 @@ func Open(cfg Config) (*Engine, error) {
 		e.AOF = aof
 		opts = append(opts,
 			command.WithWriteHook(aof.Append),
+			command.WithPersistenceHealth(aof.Health),
 			command.WithRewrite(func() error { return aof.Rewrite(st) }),
+			// Report the real configuration, not hardcoded guesses.
+			command.WithSettings(map[string]string{
+				"appendonly":     "yes",
+				"appendfsync":    cfg.Fsync.String(),
+				"appendfilename": filepath.Base(cfg.AOFPath),
+			}),
 		)
 	}
 
